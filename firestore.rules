@@ -1,0 +1,38 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    function signedIn() { return request.auth != null; }
+    // Γυμναστής: το email σου (πρέπει να είναι επιβεβαιωμένο, δηλαδή να έχει μπει με σύνδεσμο)
+    function isOwner() {
+      return signedIn()
+        && request.auth.token.email_verified == true
+        && request.auth.token.email == 'saridis70@gmail.com';
+    }
+
+    // Ραντεβού: όλοι οι συνδεδεμένοι βλέπουν ποιες ώρες είναι πιασμένες
+    match /slots/{slotId} {
+      allow read: if signedIn();
+      // Κλείσιμο: μόνο στο όνομά σου, μόνο για μελλοντική ώρα, μόνο αν δεν υπάρχει ήδη
+      allow create: if signedIn()
+        && request.resource.data.keys().hasOnly(['uid','date','time','ts'])
+        && request.resource.data.uid == request.auth.uid
+        && request.resource.data.ts > request.time;
+      // Ακύρωση: μόνο δικό σου και μόνο αν είναι στο μέλλον (ο γυμναστής μπορεί πάντα)
+      allow delete: if isOwner()
+        || (signedIn() && resource.data.uid == request.auth.uid && resource.data.ts > request.time);
+      allow update: if false;
+    }
+
+    // Όνομα + δηλώσεις πληρωμής του κάθε πελάτη
+    match /clients/{uid} {
+      allow read, write: if isOwner() || (signedIn() && request.auth.uid == uid);
+    }
+
+    // Επιβεβαιωμένες πληρωμές: τις γράφει μόνο ο γυμναστής
+    match /ledger/{uid} {
+      allow read: if isOwner() || (signedIn() && request.auth.uid == uid);
+      allow write: if isOwner();
+    }
+  }
+}
