@@ -14,7 +14,7 @@ h1{font-size:22px;margin:4px 0}h2{font-size:17px;margin:0 0 10px}
 button{font:inherit;border:1px solid var(--bd);background:var(--card);color:var(--tx);border-radius:10px;padding:9px 12px;cursor:pointer}
 button.p,button.s{background:var(--ac);color:var(--acx);border-color:var(--ac);font-weight:600}
 button:disabled{opacity:.4;cursor:not-allowed}
-input{font:inherit;padding:9px 10px;border:1px solid var(--bd);border-radius:10px;background:var(--bg);color:var(--tx);max-width:100%;box-sizing:border-box}
+input,select{font:inherit;padding:9px 10px;border:1px solid var(--bd);border-radius:10px;background:var(--bg);color:var(--tx);max-width:100%;box-sizing:border-box}
 input[type=checkbox]{width:18px;height:18px;vertical-align:middle}
 .days{display:flex;gap:8px;overflow-x:auto;padding:8px 0}.days button{flex:0 0 auto;min-width:64px;text-align:center}
 .grid{display:grid;grid-template-columns:repeat(auto-fill,minmax(84px,1fr));gap:8px;margin:10px 0}
@@ -56,8 +56,8 @@ const errMsg=e=>"Σφάλμα: "+(e.message||e.code);
 const blk=i=>{i.style.cssText="display:block;width:100%;margin-bottom:8px"};
 
 const fb=initializeApp(firebaseConfig),auth=getAuth(fb),db=getFirestore(fb);
-let user=null,owner=false,slots={},sess={},paidM={},pays={},cl={},mb={},unsubs=[],ready=0,need=6;
-let wk=0,sel=today(),edit=false,mo=0,tab="week",open=new Set(),unch=new Set();
+let user=null,owner=false,slots={},sess={},paidM={},pays={},cl={},mb={},unsubs=[],ready=0,need=7;
+let wk=0,sel=today(),edit=false,mo=0,tab="week",open=new Set(),unch=new Set(),sc={},dr=null,hd=1;
 
 /* ---- Βοηθητικά δεδομένων ---- */
 const price=s=>(s&&s.price)||0;
@@ -73,20 +73,22 @@ const LBL={paid:["Πληρωμένη","ok"],pend:["Αναμένει επιβεβ
 const badge=id=>{const[l,c]=LBL[stOf(id)];return E("span",c,l)};
 const mapSnap=s=>{const o={};s.docs.forEach(d=>o[d.id]=d.data());return o};
 const sub=(ref,fn)=>{let first=true;unsubs.push(onSnapshot(ref,s=>{fn(s);if(first){first=false;ready++}if(ready>=need)render()},e=>toast(errMsg(e))))};
-const chkRow=(s,extra)=>{const r=E("div","row"),l=E("label"),cb=E("input");cb.type="checkbox";cb.checked=!unch.has(s.id);
+const chkRow=s=>{const r=E("div","row"),l=E("label"),cb=E("input");cb.type="checkbox";cb.checked=!unch.has(s.id);
   cb.onchange=()=>{cb.checked?unch.delete(s.id):unch.add(s.id);render()};l.append(cb,document.createTextNode(" "+sl(s)));r.append(l,E("span",null,eur(price(s))));return r};
+const avail=(d,t)=>{const w=sc.weekly;if(w&&!(w[String(pd(d).getDay())]||[]).includes(t))return false;return!(sc.off||[]).some(o=>d>=o.from&&d<=o.to&&(!o.hours||o.hours.includes(t)))};
 
 /* ---- Σύνδεση ---- */
 const isOwnerMail=em=>!!em&&em.toLowerCase()===OWNER_EMAIL.toLowerCase();
 const authErr=e=>({"auth/invalid-credential":"Λάθος email ή κωδικός","auth/invalid-email":"Μη έγκυρο email","auth/email-already-in-use":"Υπάρχει ήδη λογαριασμός με αυτό το email","auth/weak-password":"Ο κωδικός είναι αδύναμος (τουλάχιστον 6 χαρακτήρες)","auth/too-many-requests":"Πολλές προσπάθειες, δοκίμασε ξανά σε λίγο"}[e.code]||errMsg(e));
 onAuthStateChanged(auth,u=>{
   unsubs.forEach(f=>f());unsubs=[];user=u;owner=isOwnerMail(u&&u.email);
-  slots={};sess={};paidM={};pays={};cl={};mb={};ready=0;edit=false;
+  slots={};sess={};paidM={};pays={};cl={};mb={};sc={};dr=null;ready=0;edit=false;
   const w=document.getElementById("who");w.replaceChildren();
   if(!u){loginView();return}
   const lo=E("button",null,"Αποσύνδεση");lo.onclick=()=>signOut(auth);w.append(E("span","mu",u.email+" "),lo);
   if(owner&&!u.emailVerified){verifyView(u);return}
   sub(collection(db,"slots"),s=>slots=mapSnap(s));
+  sub(doc(db,"settings","schedule"),s=>sc=s.exists()?s.data():{});
   if(owner){
     sub(collection(db,"clients"),s=>cl=mapSnap(s));sub(collection(db,"members"),s=>mb=mapSnap(s));
     sub(collection(db,"sessions"),s=>sess=mapSnap(s));sub(collection(db,"paid"),s=>paidM=mapSnap(s));sub(collection(db,"payments"),s=>pays=mapSnap(s));
@@ -155,8 +157,10 @@ function clientView(){
   for(let i=0;i<7;i++){const d=addD(st,i),k=iso(d),bt=E("button",k===sel?"s":null);
     bt.append(E("div",null,d.toLocaleDateString("el-GR",{weekday:"short"})),E("b",null,d.getDate()+"/"+(d.getMonth()+1)));bt.onclick=()=>{sel=k;render()};days.append(bt)}
   c2.append(days,E("div","mu",fmt(sel)));
+  const hrs=HOURS.filter(t=>avail(sel,t));
+  if(!hrs.length)c2.append(E("div","mu","Δεν υπάρχουν διαθέσιμες ώρες αυτή τη μέρα."));
   const g=E("div","grid");
-  HOURS.forEach(t=>{const id=sel+"_"+t.slice(0,2),s=slots[id],isMine=s&&s.uid===uid,tm=when({date:sel,time:t});
+  hrs.forEach(t=>{const id=sel+"_"+t.slice(0,2),s=slots[id],isMine=s&&s.uid===uid,tm=when({date:sel,time:t});
     const bt=E("button",isMine?"s":null,isMine?t+" ✓":t);
     bt.disabled=isMine?(tm-now<3600000):(!!s||tm<=now||!ok);
     bt.onclick=()=>isMine?cancel(id):book(sel,t);g.append(bt)});
@@ -240,8 +244,8 @@ function ownerView(){
       no.onclick=async()=>{const b=writeBatch(db);b.delete(doc(db,"payments",id));p.sessions.forEach(i=>b.delete(doc(db,"paid",i)));try{await b.commit();toast("Απορρίφθηκε")}catch(e){toast(errMsg(e))}};
       bx.append(ok,no);rw.append(t,bx);c.append(rw)});out.push(c)}
 
-  const tb=E("div","bar");[["week","Πρόγραμμα"],["clients","Πελάτες"],["pay","Πληρωμές"]].forEach(([k,t])=>{const b=E("button",tab===k?"s":null,t);b.onclick=()=>{tab=k;render()};tb.append(b)});out.push(tb);
-  if(tab==="week")out.push(weekCard());else if(tab==="pay")out.push(payCard());else out.push(...clientCards(uids,now,td));
+  const tb=E("div","bar");[["week","Πρόγραμμα"],["clients","Πελάτες"],["pay","Πληρωμές"],["hours","Ωράριο"]].forEach(([k,t])=>{const b=E("button",tab===k?"s":null,t);b.onclick=()=>{tab=k;render()};tb.append(b)});out.push(tb);
+  if(tab==="week")out.push(weekCard());else if(tab==="pay")out.push(payCard());else if(tab==="hours")out.push(...hoursCards());else out.push(...clientCards(uids,now,td));
   return out;
 }
 function weekCard(){
@@ -253,6 +257,43 @@ function weekCard(){
     if(!ss.length)c.append(E("div","mu","—"));
     ss.forEach(s=>{const rw=E("div","row");rw.append(E("span",null,s.time+" · "+nameOf(s.uid)));c.append(rw)})}
   return c;
+}
+function hoursCards(){
+  const DN=["Κυρ","Δευ","Τρί","Τετ","Πέμ","Παρ","Σάβ"];
+  if(!dr){dr={};for(let i=0;i<7;i++)dr[i]=sc.weekly?[...(sc.weekly[i]||[])]:[...HOURS]}
+  const c=E("div","card");c.append(E("h2",null,"Εβδομαδιαίο ωράριο"),E("div","mu","Διάλεξε μέρα και πάτα τις ώρες που είσαι διαθέσιμος. Ισχύει κάθε εβδομάδα. Πάτα «Αποθήκευση ωραρίου» όταν τελειώσεις."));
+  if(!sc.weekly)c.append(E("div","warn","Δεν έχεις αποθηκεύσει ωράριο ακόμα, οπότε όλες οι ώρες είναι ανοιχτές."));
+  const days=E("div","days");
+  [1,2,3,4,5,6,0].forEach(i=>{const b=E("button",i===hd?"s":null);b.append(E("b",null,DN[i]),E("div","mu",dr[i].length+" ώρες"));b.onclick=()=>{hd=i;render()};days.append(b)});
+  const g=E("div","grid");
+  HOURS.forEach(t=>{const on=dr[hd].includes(t),b=E("button",on?"s":null,t);b.onclick=()=>{dr[hd]=on?dr[hd].filter(x=>x!==t):[...dr[hd],t];render()};g.append(b)});
+  const bar=E("div","bar"),all=E("button",null,"Όλες"),none=E("button",null,"Καμία"),wd=E("button",null,"Αντιγραφή σε Δευ–Παρ");
+  all.onclick=()=>{dr[hd]=[...HOURS];render()};none.onclick=()=>{dr[hd]=[];render()};
+  wd.onclick=()=>{[1,2,3,4,5].forEach(i=>dr[i]=[...dr[hd]]);toast("Αντιγράφηκε στις Δευ–Παρ");render()};
+  bar.append(all,none,wd);
+  const sv=E("button","p","Αποθήκευση ωραρίου");sv.style.marginTop="12px";
+  sv.onclick=()=>setDoc(doc(db,"settings","schedule"),{...sc,weekly:dr}).then(()=>{dr=null;toast("Το ωράριο αποθηκεύτηκε")}).catch(e=>toast(errMsg(e)));
+  c.append(days,g,bar,sv);
+
+  const o=E("div","card");o.append(E("h2",null,"Μη διαθέσιμες μέρες ή ώρες"),E("div","mu","Π.χ. διακοπές. Οι ήδη κλεισμένες ώρες δεν ακυρώνονται αυτόματα, θα τις δεις σημειωμένες."));
+  const f=E("input"),t2=E("input");f.type="date";t2.type="date";f.value=t2.value=today();
+  const sa=E("select"),sb=E("select");sa.append(new Option("Όλη μέρα",""));HOURS.forEach(h=>{sa.append(new Option("από "+h,h));sb.append(new Option("έως "+h,h))});sb.value=HOURS[HOURS.length-1];
+  const r1=E("div","bar"),r2=E("div","bar");r1.style.margin="10px 0";r2.style.margin="10px 0";
+  r1.append(E("span","mu","Από"),f,E("span","mu","έως"),t2);r2.append(sa,sb);
+  const ad=E("button","p","Προσθήκη");
+  ad.onclick=()=>{if(!f.value||!t2.value||f.value>t2.value)return toast("Έλεγξε τις ημερομηνίες");
+    const en={id:Date.now().toString(36),from:f.value,to:t2.value};
+    if(sa.value){const a=HOURS.indexOf(sa.value),z=HOURS.indexOf(sb.value);if(z<a)return toast("Η ώρα λήξης είναι πριν την έναρξη");en.hours=HOURS.slice(a,z+1)}
+    setDoc(doc(db,"settings","schedule"),{...sc,off:[...(sc.off||[]),en]}).then(()=>toast("Προστέθηκε")).catch(e=>toast(errMsg(e)))};
+  o.append(r1,r2,ad);
+  const offs=(sc.off||[]).filter(x=>x.to>=today()).sort((a,b)=>a.from<b.from?-1:1);
+  offs.forEach(x=>{const rw=E("div","row"),t=E("div");
+    t.append(E("div",null,(x.from===x.to?dm(x.from):dm(x.from)+" – "+dm(x.to))+" · "+(x.hours?x.hours[0]+"–"+x.hours[x.hours.length-1]:"Όλη μέρα")));
+    const n=Object.values(slots).filter(s=>s.date>=x.from&&s.date<=x.to&&(!x.hours||x.hours.includes(s.time))).length;
+    if(n)t.append(E("div","warn","⚠ Υπάρχουν "+n+" κρατήσεις σε αυτό το διάστημα"));
+    const db1=E("button",null,"Διαγραφή");db1.onclick=()=>setDoc(doc(db,"settings","schedule"),{...sc,off:(sc.off||[]).filter(y=>y.id!==x.id)}).then(()=>toast("Διαγράφηκε")).catch(e=>toast(errMsg(e)));
+    rw.append(t,db1);o.append(rw)});
+  return[c,o];
 }
 function payCard(){
   const c=E("div","card");c.append(E("h2",null,"Ιστορικό πληρωμών"));
