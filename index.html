@@ -168,22 +168,65 @@ async function cancel(id,date,t){
 }
 
 /* ---- Γυμναστής ---- */
+let tab="week",wk=0,mo=0,open=new Set();
+const nameOf=u=>{const c=all[u];return c?(c.name||c.email||"(χωρίς όνομα)"):"(χωρίς όνομα)"};
+const dm=s=>s.split("-").reverse().slice(0,2).join("/");
+const navBar=(txt,back,fwd)=>{const b=E("div","bar");b.style.justifyContent="space-between";const l=E("button",null,"‹"),r=E("button",null,"›");l.onclick=back;r.onclick=fwd;b.append(l,E("b",null,txt),r);return b};
 function ownerView(){
   const out=[],now=new Date(),ids=[...new Set([...Object.keys(all),...Object.values(slots).map(s=>s.uid)])];
-  const tot=ids.reduce((a,i)=>a+Math.max(debtOf(i,ledAll[i]),0),0);
-  out.push(Object.assign(E("div","card"),{}));out[0].append(E("div","mu","Σύνολο οφειλών πελατών"),E("div","debt "+(tot>0?"bad":"ok"),eur(tot)),E("div","mu",ids.length+" πελάτες"));
-  if(!ids.length)out.push(E("div","card mu","Δεν υπάρχουν ακόμη πελάτες."));
-  ids.sort((a,b)=>debtOf(b,ledAll[b])-debtOf(a,ledAll[a])).forEach(id=>{
-    const c=all[id]||{name:"",claims:[]},l=ledAll[id],debt=debtOf(id,l),ss=mySessions(id),card=E("div","card");
-    card.append(E("h2",null,(c.name||"(χωρίς όνομα)")+(c.email?" · "+c.email:"")),E("div","debt "+(debt>0?"bad":"ok"),eur(Math.max(debt,0))),E("div","mu",ss.length+" ώρες · πληρωμένα "+eur(paid(l))));
-    (c.claims||[]).forEach(cl=>{const r=E("div","row");r.append(E("span","warn","Δήλωση: "+eur(cl.amount)+" · "+fmt(cl.date)));
+  const debts=ids.map(i=>[i,debtOf(i,ledAll[i])]).filter(x=>x[1]>0).sort((a,b)=>b[1]-a[1]);
+  const tot=debts.reduce((a,x)=>a+x[1],0);
+  const md=new Date(now.getFullYear(),now.getMonth()+mo,1),mk=iso(md).slice(0,7);
+  const inc=Object.values(ledAll).flatMap(pays).filter(p=>p.date.startsWith(mk)).reduce((a,p)=>a+p.amount,0);
+  const hrs=Object.values(slots).filter(s=>s.date.startsWith(mk)&&when(s)<=now).length;
+
+  const c0=E("div","card");
+  c0.append(navBar(md.toLocaleDateString("el-GR",{month:"long",year:"numeric"}),()=>{mo--;render()},()=>{mo++;render()}),E("div","mu","Εισπράξεις μήνα (επιβεβαιωμένες)"),E("div","debt ok",eur(inc)),E("div","mu",hrs+" ώρες που έγιναν · αξία "+eur(hrs*PRICE)));
+  out.push(c0);
+
+  const c1=E("div","card");c1.append(E("div","mu","Σύνολο οφειλών"),E("div","debt "+(tot>0?"bad":"ok"),eur(tot)));
+  debts.forEach(([i,d])=>{const r=E("div","row");r.append(E("span",null,nameOf(i)),E("b","bad",eur(d)));c1.append(r)});
+  if(!debts.length)c1.append(E("div","mu","Κανείς δεν χρωστάει."));
+  out.push(c1);
+
+  const cl=[];ids.forEach(i=>((all[i]&&all[i].claims)||[]).forEach(x=>cl.push([i,x])));
+  if(cl.length){const c=E("div","card");c.append(E("h2",null,"Αναμένουν επιβεβαίωση"));
+    cl.forEach(([i,x])=>{const r=E("div","row");r.append(E("span","warn",nameOf(i)+" · "+eur(x.amount)+" · "+dm(x.date)));
       const bx=E("div","bar"),ok=E("button","p","Επιβεβαίωση"),no=E("button",null,"Απόρριψη");
-      ok.onclick=()=>confirmPay(id,c,l,cl);no.onclick=()=>dropClaim(id,c,cl);bx.append(ok,no);r.append(bx);card.append(r)});
-    const up=ss.filter(x=>when(x)>now).sort((a,b)=>when(a)-when(b));
-    if(up.length)card.append(E("div","mu","Επόμενα: "+up.map(x=>x.date.split("-").reverse().slice(0,2).join("/")+" "+x.time).join(" · ")));
-    if(pays(l).length){const d=E("details");d.append(E("summary","mu","Πληρωμές"));pays(l).slice().reverse().forEach(p=>d.append(E("div","row",fmt(p.date)+" · "+eur(p.amount))));card.append(d)}
-    out.push(card)});
+      ok.onclick=()=>confirmPay(i,all[i],ledAll[i],x);no.onclick=()=>dropClaim(i,all[i],x);bx.append(ok,no);r.append(bx);c.append(r)});
+    out.push(c)}
+
+  const tb=E("div","bar");[["week","Πρόγραμμα"],["clients","Πελάτες"]].forEach(([k,t])=>{const b=E("button",tab===k?"s":null,t);b.onclick=()=>{tab=k;render()};tb.append(b)});
+  out.push(tb);
+  if(tab==="week")out.push(weekCard(now));else out.push(...clientCards(ids,now));
   return out;
+}
+function weekCard(now){
+  const st=new Date(now);st.setDate(st.getDate()-((st.getDay()+6)%7)+7*wk);st.setHours(0,0,0,0);
+  const en=new Date(st);en.setDate(en.getDate()+6);
+  const c=E("div","card");
+  c.append(navBar(dm(iso(st))+" – "+dm(iso(en)),()=>{wk--;render()},()=>{wk++;render()}));
+  for(let i=0;i<7;i++){const d=new Date(st);d.setDate(st.getDate()+i);const k=iso(d);
+    const ss=Object.values(slots).filter(s=>s.date===k).sort((a,b)=>a.time<b.time?-1:1);
+    const h=E("div");h.style.marginTop="12px";h.append(E("b",null,d.toLocaleDateString("el-GR",{weekday:"long",day:"numeric",month:"long"})));
+    c.append(h);
+    if(!ss.length)c.append(E("div","mu","—"));
+    ss.forEach(s=>{const r=E("div","row");r.append(E("span",null,s.time+" · "+nameOf(s.uid)));c.append(r)})}
+  return c;
+}
+function clientCards(ids,now){
+  if(!ids.length)return[E("div","card mu","Δεν υπάρχουν ακόμη πελάτες.")];
+  return ids.sort((a,b)=>debtOf(b,ledAll[b])-debtOf(a,ledAll[a])).map(id=>{
+    const c=all[id]||{},l=ledAll[id],debt=debtOf(id,l),ss=mySessions(id).sort((a,b)=>when(b)-when(a)),card=E("div","card");
+    card.append(E("h2",null,nameOf(id)),E("div","mu",c.email||""),E("div","debt "+(debt>0?"bad":"ok"),eur(Math.max(debt,0))),E("div","mu",ss.length+" ώρες · πληρωμένα "+eur(paid(l))));
+    const d=E("details");d.open=open.has(id);d.ontoggle=()=>{d.open?open.add(id):open.delete(id)};
+    d.append(E("summary",null,"Ιστορικό"),E("b",null,"Ραντεβού"));
+    if(!ss.length)d.append(E("div","mu","Κανένα."));
+    ss.forEach(s=>{const r=E("div","row");r.append(E("span",null,fmt(s.date)+" · "+s.time),E("span","mu",when(s)>now?"επόμενο":"έγινε"));d.append(r)});
+    const p=pays(l).slice().reverse();d.append(E("b",null,"Πληρωμές"));
+    if(!p.length)d.append(E("div","mu","Καμία."));
+    p.forEach(x=>d.append(E("div","row",fmt(x.date)+" · "+eur(x.amount))));
+    card.append(d);return card});
 }
 async function confirmPay(id,c,l,cl){
   try{await setDoc(doc(db,"ledger",id),{payments:[...pays(l),{amount:cl.amount,date:iso(new Date()),claimDate:cl.date}]});
