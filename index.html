@@ -54,11 +54,12 @@ if("serviceWorker" in navigator)navigator.serviceWorker.register("sw.js").catch(
 <script type="module">
 import{initializeApp}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-app.js";
 import{getAuth,onAuthStateChanged,createUserWithEmailAndPassword,signInWithEmailAndPassword,sendPasswordResetEmail,sendEmailVerification,signOut}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-auth.js";
-import{getFirestore,collection,doc,onSnapshot,setDoc,updateDoc,writeBatch,query,where,Timestamp}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
+import{getFirestore,collection,doc,onSnapshot,setDoc,updateDoc,deleteDoc,writeBatch,query,where,Timestamp}from"https://www.gstatic.com/firebasejs/10.12.2/firebase-firestore.js";
 
 /* ====== ΡΥΘΜΙΣΕΙΣ ====== */
 const firebaseConfig={apiKey:"AIzaSyCfAGSla1kfz1OU0HzU48Bz7ytJrbQ8imQ",authDomain:"personal-training-a2ef0.firebaseapp.com",projectId:"personal-training-a2ef0",storageBucket:"personal-training-a2ef0.firebasestorage.app",messagingSenderId:"1013745304420",appId:"1:1013745304420:web:8e13adbd605179c79d3071"};
-const OWNER_EMAIL="saridis70@gmail.com";
+const OWNER_EMAILS=["saridis70@gmail.com"]; /* για δεύτερο διαχειριστή: ["email1@gmail.com","email2@gmail.com"] (και στους κανόνες Firestore) */
+const OWNER_EMAIL=OWNER_EMAILS[0];
 /* EmailJS: συμπλήρωσε τα τρία (δες README). Αν μείνουν κενά, δεν στέλνονται email. */
 const EMAILJS={service:"",template:"",key:""};
 /* ======================= */
@@ -90,7 +91,7 @@ const calLink=s=>{const p=n=>String(n).padStart(2,"0"),d=s.date.replace(/-/g,"")
   return"https://calendar.google.com/calendar/render?action=TEMPLATE&text="+encodeURIComponent("Personal Training with Ntemis")+"&dates="+d+"T"+p(h)+"0000/"+d+"T"+p(h+1)+"0000&location="+encodeURIComponent(LOC)};
 
 const fb=initializeApp(firebaseConfig),auth=getAuth(fb),db=getFirestore(fb);
-let user=null,owner=false,slots={},sess={},paidM={},pays={},cl={},mb={},unsubs=[],ready=0,need=7;
+let user=null,owner=false,slots={},sess={},paidM={},pays={},cl={},mb={},unsubs=[],ready=0,need=8,ntc={},ctr={},busy=false,chk=null;
 let wk=0,sel=today(),edit=false,mo=0,tab="week",open=new Set(),unch=new Set(),sc={},dr=null,hd=1;
 
 /* ---- Βοηθητικά δεδομένων ---- */
@@ -99,7 +100,8 @@ const stOf=id=>{const p=paidM[id];if(!p)return"owed";const y=pays[p.pay];return 
 const sumP=ids=>ids.reduce((a,i)=>a+price(sess[i]),0);
 const mine=u=>Object.entries(sess).filter(([,s])=>s.uid===u).map(([id,s])=>({id,...s}));
 const key=s=>s.date+s.time;
-const owedList=u=>mine(u).filter(s=>s.date<=today()&&stOf(s.id)!=="paid").sort((a,b)=>key(a)<key(b)?-1:1);
+const okS=s=>(s.status||"approved")==="approved";
+const owedList=u=>mine(u).filter(s=>okS(s)&&s.date<=today()&&stOf(s.id)!=="paid").sort((a,b)=>key(a)<key(b)?-1:1);
 const debtOf=u=>owedList(u).reduce((a,s)=>a+price(s),0);
 const nameOf=u=>{const c=cl[u];return(c&&(c.name||c.email))||"(χωρίς όνομα)"};
 const sl=s=>fmt(s.date)+" · "+s.time;
@@ -112,11 +114,11 @@ const chkRow=s=>{const r=E("div","row"),l=E("label"),cb=E("input");cb.type="chec
 const avail=(d,t)=>{const w=sc.weekly;if(w&&!(w[String(pd(d).getDay())]||[]).includes(t))return false;return!(sc.off||[]).some(o=>d>=o.from&&d<=o.to&&(!o.hours||o.hours.includes(t)))};
 
 /* ---- Σύνδεση ---- */
-const isOwnerMail=em=>!!em&&em.toLowerCase()===OWNER_EMAIL.toLowerCase();
+const isOwnerMail=em=>!!em&&OWNER_EMAILS.some(x=>x.toLowerCase()===em.toLowerCase());
 const authErr=e=>({"auth/invalid-credential":"Λάθος email ή κωδικός","auth/invalid-email":"Μη έγκυρο email","auth/email-already-in-use":"Υπάρχει ήδη λογαριασμός με αυτό το email","auth/weak-password":"Ο κωδικός είναι αδύναμος (τουλάχιστον 6 χαρακτήρες)","auth/too-many-requests":"Πολλές προσπάθειες, δοκίμασε ξανά σε λίγο"}[e.code]||errMsg(e));
 onAuthStateChanged(auth,u=>{
   unsubs.forEach(f=>f());unsubs=[];user=u;owner=isOwnerMail(u&&u.email);
-  slots={};sess={};paidM={};pays={};cl={};mb={};sc={};dr=null;ready=0;edit=false;
+  slots={};sess={};paidM={};pays={};cl={};mb={};sc={};ntc={};ctr={};chk=null;dr=null;ready=0;edit=false;
   const w=document.getElementById("who");w.replaceChildren();
   if(!u){loginView();return}
   const lo=E("button",null,"Αποσύνδεση");lo.onclick=()=>signOut(auth);w.append(E("span","mu",u.email+" "),lo);
@@ -125,11 +127,11 @@ onAuthStateChanged(auth,u=>{
   sub(doc(db,"settings","schedule"),s=>sc=s.exists()?s.data():{});
   if(owner){
     sub(collection(db,"clients"),s=>cl=mapSnap(s));sub(collection(db,"members"),s=>mb=mapSnap(s));
-    sub(collection(db,"sessions"),s=>sess=mapSnap(s));sub(collection(db,"paid"),s=>paidM=mapSnap(s));sub(collection(db,"payments"),s=>pays=mapSnap(s));
+    sub(collection(db,"sessions"),s=>sess=mapSnap(s));sub(collection(db,"paid"),s=>paidM=mapSnap(s));sub(collection(db,"payments"),s=>pays=mapSnap(s));sub(doc(db,"settings","counter"),s=>ctr=s.exists()?s.data():{});
   }else{
     const q=c=>query(collection(db,c),where("uid","==",u.uid));
     sub(doc(db,"clients",u.uid),s=>cl=s.exists()?{[u.uid]:s.data()}:{});sub(doc(db,"members",u.uid),s=>mb=s.exists()?{[u.uid]:s.data()}:{});
-    sub(q("sessions"),s=>sess=mapSnap(s));sub(q("paid"),s=>paidM=mapSnap(s));sub(q("payments"),s=>pays=mapSnap(s));
+    sub(q("sessions"),s=>sess=mapSnap(s));sub(q("paid"),s=>paidM=mapSnap(s));sub(q("payments"),s=>pays=mapSnap(s));sub(q("notices"),s=>ntc=mapSnap(s));
   }
 });
 
@@ -165,8 +167,19 @@ function verifyView(u){
 function render(){if(user&&ready>=need)app.replaceChildren(...(owner?ownerView():clientView()))}
 
 /* ---- Ασκούμενος ---- */
+const PS={pending:["Αναμένει επιβεβαίωση","warn"],confirmed:["Επιβεβαιώθηκε","ok"],rejected:["Δεν εγκρίθηκε","bad"],cancelled:["Ακυρώθηκε","bad"]};
+const psb=p=>{const[l,c]=PS[p.status]||["","mu"];return E("span",c,l)};
+const nid=()=>Date.now().toString(36)+Math.random().toString(36).slice(2,6);
+const payLine=p=>p.sessions.map(i=>sess[i]?dm(sess[i].date)+" "+sess[i].time:"").join(", ");
+const det=(k,t)=>{const d=E("details");d.open=open.has(k);d.ontoggle=()=>{d.open?open.add(k):open.delete(k)};d.append(E("summary",null,t));return d};
+const lock=async f=>{if(busy)return;busy=true;try{await f()}finally{busy=false}};
+const nextNo=()=>{const n=(ctr.n||0)+1;return{n,no:new Date().getFullYear()+"-"+String(n).padStart(4,"0")}};
+
 function clientView(){
-  const out=[],uid=user.uid,now=new Date(),c=cl[uid]||{},m=mb[uid],ok=!!(m&&m.approved);
+  const out=[],uid=user.uid,now=new Date(),c=cl[uid]||{},m=mb[uid],ok=!!(m&&m.approved&&!m.suspended);
+  const nl=Object.entries(ntc).map(([id,n])=>({id,...n})).sort((a,b)=>b.created-a.created);
+  if(nl.length){const cn=E("div","card hl");cn.append(E("h2",null,"Ειδοποιήσεις"));
+    nl.forEach(n=>{const r=E("div","row"),b=E("button",null,"Εντάξει");b.onclick=()=>deleteDoc(doc(db,"notices",n.id)).catch(e=>toast(errMsg(e)));r.append(E("span",null,n.text),b);cn.append(r)});out.push(cn)}
 
   const c0=E("div","card");c0.append(E("h2",null,"Τα στοιχεία μου"));
   if(edit||!c.name){
@@ -179,7 +192,8 @@ function clientView(){
     const r=E("div","bar");r.style.justifyContent="space-between";const t=E("div");t.append(E("b",null,c.name),E("div","mu",c.phone||""));
     const eb=E("button",null,"Αλλαγή");eb.onclick=()=>{edit=true;render()};r.append(t,eb);c0.append(r);
   }
-  if(!ok)c0.append(E("div","warn","Αναμένει έγκριση από τον γυμναστή. Θα μπορείς να κλείνεις ραντεβού μόλις εγκριθείς."));
+  if(m&&m.suspended)c0.append(E("div","bad","Ο λογαριασμός σου είναι σε αναστολή. Επικοινώνησε με τον γυμναστή."));
+  else if(!ok)c0.append(E("div","warn","Αναμένει έγκριση από τον γυμναστή. Θα μπορείς να κλείνεις ραντεβού μόλις εγκριθείς."));
   out.push(c0);
 
   const st=wkStart(wk),c2=E("div","card");c2.append(E("h2",null,"Κλείσε ραντεβού"));
@@ -194,22 +208,22 @@ function clientView(){
   const hrs=HOURS.filter(t=>avail(sel,t));
   if(!hrs.length)c2.append(E("div","mu","Δεν υπάρχουν διαθέσιμες ώρες αυτή τη μέρα."));
   const g=E("div","grid");
-  hrs.forEach(t=>{const id=sel+"_"+t.slice(0,2),s=slots[id],isMine=s&&s.uid===uid,tm=when({date:sel,time:t});
-    const bt=E("button",isMine?"s":null,isMine?t+" ✓":t);
+  hrs.forEach(t=>{const id=sel+"_"+t.slice(0,2),s=slots[id],isMine=s&&s.uid===uid,tm=when({date:sel,time:t}),x=sess[id];
+    const bt=E("button",isMine?"s":null,isMine?t+(x&&!okS(x)?" ⏳":" ✓"):t);
     bt.disabled=isMine?(tm-now<3600000):(!!s||tm<=now||!ok);
     bt.onclick=()=>isMine?cancel(id):book(sel,t);g.append(bt)});
-  c2.append(g,E("div","mu","Γκρι = κατειλημμένο ή δεν είναι διαθέσιμο. Ακύρωση ραντεβού μέχρι 1 ώρα πριν."));
+  c2.append(g,E("div","mu",(m&&m.auto?"":"Το ραντεβού ισχύει μόλις το εγκρίνει ο γυμναστής (⏳ = αναμένει έγκριση). ")+"Ακύρωση μέχρι 1 ώρα πριν."));
   out.push(c2);
 
   const up=mine(uid).filter(s=>when(s)>now).sort((a,b)=>key(a)<key(b)?-1:1);
   const c3=E("div","card");c3.append(E("h2",null,"Επόμενα ραντεβού"));
   if(!up.length)c3.append(E("div","mu","Κανένα προγραμματισμένο ραντεβού."));
-  up.forEach(s=>{const r=E("div","row");r.append(E("span",null,sl(s)));
+  up.forEach(s=>{const r=E("div","row"),t=E("div");t.append(E("div",null,sl(s)),okS(s)?E("span","ok","Εγκρίθηκε"):E("span","warn","Αναμένει έγκριση"));r.append(t);
     if(when(s)-now>=3600000){const b=E("button",null,"Ακύρωση");b.onclick=()=>cancel(s.id);r.append(b)}else r.append(E("span","mu","Δεν ακυρώνεται πια"));c3.append(r)});
   out.push(c3);
 
   const owed=owedList(uid),sel2=owed.filter(s=>stOf(s.id)==="owed"),pick=sel2.filter(s=>!unch.has(s.id)).slice(0,10),debt=owed.reduce((a,s)=>a+price(s),0);
-  const c1=E("div","card");c1.append(E("div","mu","Τρέχουσα οφειλή"),E("div","debt "+(debt>0?"bad":"ok"),eur(debt)),E("div","mu","Μετράνε οι συνεδρίες μέχρι και σήμερα, όχι οι μελλοντικές."));
+  const c1=E("div","card");c1.append(E("div","mu","Τρέχουσα οφειλή"),E("div","debt "+(debt>0?"bad":"ok"),eur(debt)),E("div","mu","Μετράνε οι εγκεκριμένες συνεδρίες μέχρι και σήμερα, όχι οι μελλοντικές."));
   if(owed.length>=4)c1.append(E("div","warn","Έχεις "+owed.length+" ανεξόφλητες συνεδρίες."));
   owed.forEach(s=>{if(stOf(s.id)==="owed")c1.append(chkRow(s));else{const r=E("div","row");r.append(E("span",null,sl(s)),E("span","warn",eur(price(s))+" · αναμένει επιβεβαίωση"));c1.append(r)}});
   if(sel2.length){const pb=E("button","p","Δήλωσα ότι πλήρωσα ("+eur(sumP(pick.map(s=>s.id)))+")");pb.disabled=!pick.length;pb.style.marginTop="12px";
@@ -220,26 +234,28 @@ function clientView(){
   const c5=E("div","card");c5.append(E("h2",null,"Πληρωμές"));
   if(!py.length)c5.append(E("div","mu","Δεν υπάρχουν πληρωμές."));
   py.forEach(p=>{const r=E("div","row"),t=E("div");
-    t.append(E("div",null,(p.date?fmt(p.date):new Date(p.created).toLocaleDateString("el-GR"))+" · "+eur(sumP(p.sessions))),E("div","mu",p.sessions.map(i=>sess[i]?dm(sess[i].date)+" "+sess[i].time:"").join(", ")));
-    r.append(t,E("span",p.status==="confirmed"?"ok":"warn",p.status==="confirmed"?"Επιβεβαιώθηκε":"Αναμένει επιβεβαίωση"));c5.append(r)});
+    t.append(E("div",null,(p.date?fmt(p.date):new Date(p.created).toLocaleDateString("el-GR"))+" · "+eur(sumP(p.sessions))+(p.no?" · Απόδειξη "+p.no:"")),E("div","mu",payLine(p)));
+    const rt=E("div");rt.append(psb(p));
+    if(p.status==="pending"){const b=E("button",null,"Ακύρωση δήλωσης");b.style.marginTop="6px";b.onclick=()=>cancelDecl(p);rt.append(E("div"),b)}
+    r.append(t,rt);c5.append(r)});
   out.push(c5);
 
   const past=mine(uid).filter(s=>when(s)<=now).sort((a,b)=>key(a)<key(b)?1:-1);
   const c4=E("div","card");c4.append(E("h2",null,"Ιστορικό ("+past.length+")"));
   if(!past.length)c4.append(E("div","mu","Δεν υπάρχουν προηγούμενες προπονήσεις."));
-  past.forEach(s=>{const r=E("div","row");r.append(E("span",null,sl(s)),badge(s.id));c4.append(r)});
+  past.forEach(s=>{const r=E("div","row");r.append(E("span",null,sl(s)),okS(s)?badge(s.id):E("span","warn","Δεν εγκρίθηκε"));c4.append(r)});
   out.push(c4);return out;
 }
 async function book(date,t){
   const uid=user.uid,m=mb[uid];
-  if(!(m&&m.approved))return toast("Αναμένει έγκριση");
+  if(!(m&&m.approved)||m.suspended)return toast("Δεν μπορείς να κλείσεις ραντεβού αυτή τη στιγμή");
   if(!(cl[uid]&&cl[uid].name))return toast("Γράψε πρώτα το όνομά σου");
-  const id=date+"_"+t.slice(0,2),ts=Timestamp.fromDate(when({date,time:t})),b=writeBatch(db);
-  b.set(doc(db,"slots",id),{uid,date,time:t,ts});b.set(doc(db,"sessions",id),{uid,date,time:t,ts,price:m.rate});
-  try{await b.commit();toast("Το ραντεβού κλείστηκε: "+t);
+  const id=date+"_"+t.slice(0,2),ts=Timestamp.fromDate(when({date,time:t})),status=m.auto?"approved":"pending",b=writeBatch(db);
+  b.set(doc(db,"slots",id),{uid,date,time:t,ts});b.set(doc(db,"sessions",id),{uid,date,time:t,ts,price:m.rate,status});
+  try{await b.commit();toast(status==="approved"?"Το ραντεβού κλείστηκε: "+t:"Στάλθηκε για έγκριση: "+t);
     const c=cl[uid];
-    mail(user.email,"Επιβεβαίωση ραντεβού – Personal Training with Ntemis","Γεια σου "+c.name+",\nΤο ραντεβού σου κλείστηκε:\n"+fmt(date)+" στις "+t+"\n"+LOC+"\n\nΠροσθήκη στο ημερολόγιο:\n"+calLink({date,time:t})+"\n\nΜπορείς να ακυρώσεις από την εφαρμογή μέχρι 1 ώρα πριν.\n\nΝτέμης");
-    mail(OWNER_EMAIL,"Νέα κράτηση: "+c.name,c.name+" ("+user.email+(c.phone?", "+c.phone:"")+") έκλεισε ραντεβού:\n"+fmt(date)+" στις "+t);
+    if(status==="approved")mail(user.email,"Επιβεβαίωση ραντεβού – Personal Training with Ntemis","Γεια σου "+c.name+",\nΤο ραντεβού σου κλείστηκε:\n"+fmt(date)+" στις "+t+"\n"+LOC+"\n\nΠροσθήκη στο ημερολόγιο:\n"+calLink({date,time:t})+"\n\nΜπορείς να ακυρώσεις από την εφαρμογή μέχρι 1 ώρα πριν.\n\nΝτέμης");
+    mail(OWNER_EMAIL,(status==="approved"?"Νέα κράτηση: ":"Νέο αίτημα ραντεβού: ")+c.name,c.name+" ("+user.email+(c.phone?", "+c.phone:"")+"):\n"+fmt(date)+" στις "+t);
   }catch(e){toast(e.code==="permission-denied"?"Η ώρα δεν είναι πια διαθέσιμη":errMsg(e))}
 }
 async function cancel(id){
@@ -251,63 +267,81 @@ async function cancel(id){
   }catch(e){toast(errMsg(e))}
 }
 async function declare(ids){
-  const pid=Date.now().toString(36)+user.uid.slice(0,4),b=writeBatch(db);
-  b.set(doc(db,"payments",pid),{uid:user.uid,status:"pending",by:"client",sessions:ids,created:Date.now()});
-  ids.forEach(i=>b.set(doc(db,"paid",i),{uid:user.uid,pay:pid}));
-  try{await b.commit();toast("Στάλθηκε για επιβεβαίωση")}catch(e){toast(e.code==="permission-denied"?"Κάποια συνεδρία έχει ήδη δηλωθεί":errMsg(e))}
+  await lock(async()=>{const pid=nid()+user.uid.slice(0,4),b=writeBatch(db);
+    b.set(doc(db,"payments",pid),{uid:user.uid,status:"pending",by:"client",sessions:ids,created:Date.now()});
+    ids.forEach(i=>b.set(doc(db,"paid",i),{uid:user.uid,pay:pid}));
+    try{await b.commit();toast("Στάλθηκε για επιβεβαίωση")}catch(e){toast(e.code==="permission-denied"?"Κάποια συνεδρία έχει ήδη δηλωθεί":errMsg(e))}});
+}
+async function cancelDecl(p){
+  if(!confirm("Να ακυρωθεί η δήλωση πληρωμής ("+eur(sumP(p.sessions))+");"))return;
+  await lock(async()=>{const b=writeBatch(db);b.update(doc(db,"payments",p.id),{status:"cancelled"});
+    p.sessions.forEach(i=>{if(paidM[i]&&paidM[i].pay===p.id)b.delete(doc(db,"paid",i))});
+    try{await b.commit();toast("Η δήλωση ακυρώθηκε")}catch(e){toast(errMsg(e))}});
 }
 
 /* ---- Γυμναστής ---- */
+const pendS=()=>Object.entries(sess).filter(([,s])=>!okS(s)).map(([id,s])=>({id,...s})).sort((a,b)=>key(a)<key(b)?-1:1);
+const pendP=()=>Object.entries(pays).filter(([,p])=>p.status==="pending").map(([id,p])=>({id,...p}));
+const pendA=()=>Object.keys(cl).filter(id=>!(mb[id]&&mb[id].approved));
 function ownerView(){
   const out=[],now=new Date(),td=today(),uids=[...new Set([...Object.keys(cl),...Object.values(sess).map(s=>s.uid)])];
+  const ps=pendS(),pp=pendP(),pa=pendA(),np=ps.length+pp.length+pa.length;
+  document.title=(np?"("+np+") ":"")+"Personal Training with Ntemis";
   const md=new Date(now.getFullYear(),now.getMonth()+mo,1),mk=iso(md).slice(0,7);
   const inc=Object.values(pays).filter(p=>p.status==="confirmed"&&(p.date||"").startsWith(mk)).reduce((a,p)=>a+sumP(p.sessions),0);
-  const hrs=Object.values(sess).filter(s=>s.date.startsWith(mk)&&when(s)<=now).length;
+  const hrs=Object.values(sess).filter(s=>okS(s)&&s.date.startsWith(mk)&&when(s)<=now).length;
   const c0=E("div","card"),nv=E("div","bar");nv.style.justifyContent="space-between";
   const l=E("button",null,"‹"),r=E("button",null,"›");l.onclick=()=>{mo--;render()};r.onclick=()=>{mo++;render()};
   nv.append(l,E("b",null,md.toLocaleDateString("el-GR",{month:"long",year:"numeric"})),r);
   c0.append(nv,E("div","mu","Εισπράξεις μήνα (επιβεβαιωμένες)"),E("div","debt ok",eur(inc)),E("div","mu",hrs+" ώρες που έγιναν"));out.push(c0);
 
+  if(np){const c=E("div","card hl"),h=E("h2");h.append(document.createTextNode("Εκκρεμή "),E("span","chip",String(np)));c.append(h);
+    if(ps.length){const hb=E("div","bar");hb.style.justifyContent="space-between";hb.append(E("b",null,"Αιτήματα ραντεβού"));
+      if(ps.length>1){const ab=E("button","p","Έγκριση όλων");ab.onclick=()=>approveAll(ps);hb.append(ab)}c.append(hb);
+      ps.forEach(s=>{const rw=E("div","row");rw.append(E("span",null,nameOf(s.uid)+" · "+dm(s.date)+" "+s.time+(when(s)<=now?" ⚠ έχει περάσει":"")));
+        const bx=E("div","bar"),ok=E("button","p","Έγκριση"),no=E("button",null,"Απόρριψη");
+        ok.onclick=()=>approveS(s);no.onclick=()=>removeS(s,"Το ραντεβού σου ("+dm(s.date)+" "+s.time+") δεν εγκρίθηκε.","Απόρριψη αιτήματος "+nameOf(s.uid)+" ("+dm(s.date)+" "+s.time+");");bx.append(ok,no);rw.append(bx);c.append(rw)})}
+    if(pp.length){c.append(E("b",null,"Πληρωμές προς επιβεβαίωση"));
+      pp.forEach(p=>{const rw=E("div","row"),t=E("div");t.append(E("div","warn",nameOf(p.uid)+" · "+eur(sumP(p.sessions))),E("div","mu",payLine(p)));
+        const bx=E("div","bar"),ok=E("button","p","Επιβεβαίωση"),no=E("button",null,"Απόρριψη");
+        ok.onclick=()=>confirmPay(p);no.onclick=()=>endPay(p,"rejected","Απόρριψη δήλωσης του "+nameOf(p.uid)+" ("+eur(sumP(p.sessions))+");");bx.append(ok,no);rw.append(t,bx);c.append(rw)})}
+    if(pa.length){c.append(E("b",null,"Νέοι λογαριασμοί"));
+      pa.forEach(id=>{const rw=E("div","row"),b=E("button","p","Έγκριση λογαριασμού");b.onclick=()=>setDoc(doc(db,"members",id),{approved:true,rate:50,auto:false}).catch(e=>toast(errMsg(e)));rw.append(E("span",null,nameOf(id)+(cl[id]&&cl[id].email?" · "+cl[id].email:"")),b);c.append(rw)})}
+    out.push(c)}
+
   const debts=uids.map(u=>[u,debtOf(u)]).filter(x=>x[1]>0).sort((a,b)=>b[1]-a[1]),tot=debts.reduce((a,x)=>a+x[1],0);
-  const c1=E("div","card");c1.append(E("div","mu","Σύνολο οφειλών (συνεδρίες μέχρι σήμερα)"),E("div","debt "+(tot>0?"bad":"ok"),eur(tot)));
+  const c1=E("div","card");c1.append(E("div","mu","Σύνολο οφειλών (εγκεκριμένες συνεδρίες μέχρι σήμερα)"),E("div","debt "+(tot>0?"bad":"ok"),eur(tot)));
   if(!debts.length)c1.append(E("div","mu","Κανείς δεν χρωστάει."));
-  debts.forEach(([u,d])=>{const dt=E("details");dt.open=open.has("d"+u);dt.ontoggle=()=>{dt.open?open.add("d"+u):open.delete("d"+u)};
-    dt.append(E("summary",null,nameOf(u)+" · "+eur(d)));
+  debts.forEach(([u,d])=>{const dt=det("d"+u,nameOf(u)+" · "+eur(d));
     owedList(u).forEach(s=>{const rw=E("div","row");rw.append(E("span",null,sl(s)),E("span",stOf(s.id)==="pend"?"warn":"bad",eur(price(s))+(stOf(s.id)==="pend"?" · αναμένει επιβεβαίωση":"")));dt.append(rw)});c1.append(dt)});
   out.push(c1);
 
-  const pend=Object.entries(pays).filter(([,p])=>p.status==="pending");
-  if(pend.length){const c=E("div","card");c.append(E("h2",null,"Αναμένουν επιβεβαίωση"));
-    pend.forEach(([id,p])=>{const rw=E("div","row"),t=E("div");
-      t.append(E("div","warn",nameOf(p.uid)+" · "+eur(sumP(p.sessions))),E("div","mu",p.sessions.map(i=>sess[i]?dm(sess[i].date)+" "+sess[i].time:"").join(", ")));
-      const bx=E("div","bar"),ok=E("button","p","Επιβεβαίωση"),no=E("button",null,"Απόρριψη");
-      ok.onclick=()=>updateDoc(doc(db,"payments",id),{status:"confirmed",date:td}).then(()=>toast("Επιβεβαιώθηκε")).catch(e=>toast(errMsg(e)));
-      no.onclick=async()=>{const b=writeBatch(db);b.delete(doc(db,"payments",id));p.sessions.forEach(i=>b.delete(doc(db,"paid",i)));try{await b.commit();toast("Απορρίφθηκε")}catch(e){toast(errMsg(e))}};
-      bx.append(ok,no);rw.append(t,bx);c.append(rw)});out.push(c)}
-
   const tb=E("div","bar");[["week","Πρόγραμμα"],["clients","Πελάτες"],["pay","Πληρωμές"],["hours","Ωράριο"]].forEach(([k,t])=>{const b=E("button",tab===k?"s":null,t);b.onclick=()=>{tab=k;render()};tb.append(b)});out.push(tb);
-  if(tab==="week")out.push(weekCard());else if(tab==="pay")out.push(payCard());else if(tab==="hours")out.push(...hoursCards());else out.push(...clientCards(uids,now,td));
+  if(tab==="week")out.push(weekCard());else if(tab==="pay")out.push(...payCards());else if(tab==="hours")out.push(...hoursCards());else out.push(...clientCards(uids,now,td));
   return out;
 }
 function weekCard(){
   const now=new Date(),st=wkStart(wk),c=E("div","card"),nv=E("div","bar");nv.style.justifyContent="space-between";
   const l=E("button",null,"‹"),r=E("button",null,"›");l.onclick=()=>{wk--;render()};r.onclick=()=>{wk++;render()};
   nv.append(l,E("b",null,dm(iso(st))+" – "+dm(iso(addD(st,6)))),r);c.append(nv);
-  for(let i=0;i<7;i++){const d=addD(st,i),k=iso(d),ss=Object.values(slots).filter(s=>s.date===k).sort((a,b)=>a.time<b.time?-1:1);
+  for(let i=0;i<7;i++){const d=addD(st,i),k=iso(d),ss=Object.entries(slots).filter(([,s])=>s.date===k).map(([id,s])=>({id,...s,status:(sess[id]||{}).status})).sort((a,b)=>a.time<b.time?-1:1);
     const h=E("div");h.style.marginTop="12px";h.append(E("b",null,d.toLocaleDateString("el-GR",{weekday:"long",day:"numeric",month:"long"})));c.append(h);
     if(!ss.length)c.append(E("div","mu","—"));
-    ss.forEach(s=>{const rw=E("div","row");rw.append(E("span",null,s.time+" · "+nameOf(s.uid)));
-      if(when(s)>now){const b=E("button",null,"Ακύρωση");b.onclick=()=>ownerCancel(s);rw.append(b)}c.append(rw)})}
+    ss.forEach(s=>{const rw=E("div","row");rw.append(E("span",null,s.time+" · "+nameOf(s.uid)+(okS(s)?"":" ⏳ αναμένει έγκριση")));
+      const bx=E("div","bar");
+      if(!okS(s)){const a=E("button","p","Έγκριση"),n=E("button",null,"Απόρριψη");a.onclick=()=>approveS(s);n.onclick=()=>removeS(s,"Το ραντεβού σου ("+dm(s.date)+" "+s.time+") δεν εγκρίθηκε.","Απόρριψη αιτήματος "+nameOf(s.uid)+";");bx.append(a,n)}
+      else if(when(s)>now){const b=E("button",null,"Ακύρωση");b.onclick=()=>removeS(s,"Το ραντεβού σου ("+dm(s.date)+" "+s.time+") ακυρώθηκε από τον γυμναστή.","Ακύρωση ραντεβού του "+nameOf(s.uid)+" ("+dm(s.date)+" "+s.time+");");bx.append(b)}
+      rw.append(bx);c.append(rw)})}
   return c;
 }
-async function ownerCancel(s){
-  const id=s.date+"_"+s.time.slice(0,2);
-  if(stOf(id)!=="owed")return toast("Η συνεδρία έχει πληρωθεί ή δηλωθεί, δεν ακυρώνεται");
-  if(!confirm("Ακύρωση ραντεβού του "+nameOf(s.uid)+" ("+dm(s.date)+" "+s.time+");"))return;
-  const b=writeBatch(db);b.delete(doc(db,"slots",id));b.delete(doc(db,"sessions",id));
-  try{await b.commit();toast("Ακυρώθηκε");const c=cl[s.uid];
-    if(c)mail(c.email,"Ακύρωση ραντεβού – Personal Training with Ntemis","Γεια σου "+(c.name||"")+",\nΤο ραντεβού σου ακυρώθηκε από τον γυμναστή:\n"+fmt(s.date)+" στις "+s.time+"\n\nΜπορείς να κλείσεις νέα ώρα από την εφαρμογή.\n\nΝτέμης");
-  }catch(e){toast(errMsg(e))}
+const approveS=s=>lock(async()=>{try{await updateDoc(doc(db,"sessions",s.id),{status:"approved"});toast("Εγκρίθηκε")}catch(e){toast(errMsg(e))}});
+const approveAll=list=>lock(async()=>{const b=writeBatch(db);list.forEach(s=>b.update(doc(db,"sessions",s.id),{status:"approved"}));try{await b.commit();toast("Εγκρίθηκαν "+list.length)}catch(e){toast(errMsg(e))}});
+async function removeS(s,text,ask){
+  if(stOf(s.id)!=="owed")return toast("Η συνεδρία έχει πληρωθεί ή δηλωθεί. Ακύρωσε πρώτα την πληρωμή.");
+  if(!confirm(ask))return;
+  await lock(async()=>{const b=writeBatch(db);b.delete(doc(db,"slots",s.id));b.delete(doc(db,"sessions",s.id));
+    const m=mb[s.uid];if(m&&!m.manual)b.set(doc(db,"notices",nid()),{uid:s.uid,created:Date.now(),text});
+    try{await b.commit();toast("Έγινε")}catch(e){toast(errMsg(e))}});
 }
 function hoursCards(){
   const DN=["Κυρ","Δευ","Τρί","Τετ","Πέμ","Παρ","Σάβ"];
@@ -346,39 +380,146 @@ function hoursCards(){
     rw.append(t,d1);o.append(rw)});
   return[c,o];
 }
-function payCard(){
-  const c=E("div","card");c.append(E("h2",null,"Ιστορικό πληρωμών"));
-  const py=Object.entries(pays).filter(([,p])=>p.status==="confirmed").sort((a,b)=>(b[1].date||"")<(a[1].date||"")?-1:1);
-  if(!py.length)c.append(E("div","mu","Καμία πληρωμή ακόμα."));
-  py.forEach(([id,p])=>{const dt=E("details");dt.open=open.has("p"+id);dt.ontoggle=()=>{dt.open?open.add("p"+id):open.delete("p"+id)};
-    dt.append(E("summary",null,fmt(p.date)+" · "+nameOf(p.uid)+" · "+eur(sumP(p.sessions))));
-    if(p.by==="owner")dt.append(E("div","mu","Καταχωρήθηκε από εσένα"));
-    p.sessions.forEach(i=>{const s=sess[i];if(s){const rw=E("div","row");rw.append(E("span",null,sl(s)),E("span",null,eur(price(s))));dt.append(rw)}});c.append(dt)});
-  return c;
+function validPay(p){return p.sessions.every(i=>sess[i]&&sess[i].uid===p.uid&&paidM[i]&&paidM[i].pay===p.id)}
+async function confirmPay(p){
+  if(!validPay(p))return toast("Η δήλωση έχει ασυνέπεια. Πάτα «Έλεγχος συνέπειας» στις Πληρωμές.");
+  if(!confirm(nameOf(p.uid)+" · "+p.sessions.length+" συνεδρίες · "+eur(sumP(p.sessions))+"\nΕπιβεβαίωση πληρωμής;"))return;
+  await lock(async()=>{const{n,no}=nextNo(),b=writeBatch(db);
+    b.update(doc(db,"payments",p.id),{status:"confirmed",date:today(),no});b.set(doc(db,"settings","counter"),{n});
+    try{await b.commit();toast("Επιβεβαιώθηκε · απόδειξη "+no)}catch(e){toast(errMsg(e))}});
+}
+async function endPay(p,st,ask){
+  if(!confirm(ask))return;
+  await lock(async()=>{const b=writeBatch(db);b.update(doc(db,"payments",p.id),{status:st,endedAt:today()});
+    p.sessions.forEach(i=>{if(paidM[i]&&paidM[i].pay===p.id)b.delete(doc(db,"paid",i))});
+    try{await b.commit();toast("Έγινε. Οι συνεδρίες επανήλθαν στις οφειλές")}catch(e){toast(errMsg(e))}});
+}
+async function ownerPay(uid,ids){
+  if(!ids.every(i=>sess[i]&&sess[i].uid===uid&&stOf(i)==="owed"))return toast("Κάποια συνεδρία δεν είναι πια ανεξόφλητη");
+  if(!confirm(nameOf(uid)+" · "+ids.length+" συνεδρίες · "+eur(sumP(ids))+"\nΚαταχώρηση πληρωμής;"))return;
+  await lock(async()=>{const{n,no}=nextNo(),pid=nid(),b=writeBatch(db);
+    b.set(doc(db,"payments",pid),{uid,status:"confirmed",by:"owner",sessions:ids,created:Date.now(),date:today(),no});
+    ids.forEach(i=>b.set(doc(db,"paid",i),{uid,pay:pid}));b.set(doc(db,"settings","counter"),{n});
+    try{await b.commit();toast("Καταχωρήθηκε · απόδειξη "+no)}catch(e){toast(errMsg(e))}});
+}
+async function ownerBook(id,date,t){
+  const m=mb[id];if(!m||!m.approved)return toast("Ο λογαριασμός δεν είναι εγκεκριμένος");
+  if(!date)return toast("Διάλεξε ημερομηνία");
+  const sid=date+"_"+t.slice(0,2);if(slots[sid])return toast("Η ώρα είναι ήδη κρατημένη");
+  const past=when({date,time:t})<=new Date();
+  if(!confirm("Κράτηση για "+nameOf(id)+"\n"+fmt(date)+" στις "+t+" · "+eur(m.rate)+(past?"\n⚠ Η ώρα έχει περάσει και θα μετρήσει στην οφειλή.":"")))return;
+  await lock(async()=>{const ts=Timestamp.fromDate(when({date,time:t})),b=writeBatch(db);
+    b.set(doc(db,"slots",sid),{uid:id,date,time:t,ts});b.set(doc(db,"sessions",sid),{uid:id,date,time:t,ts,price:m.rate,status:"approved"});
+    if(!m.manual&&!past)b.set(doc(db,"notices",nid()),{uid:id,created:Date.now(),text:"Ο γυμναστής έκλεισε ραντεβού για σένα: "+fmt(date)+" στις "+t});
+    try{await b.commit();toast("Το ραντεβού κλείστηκε")}catch(e){toast(errMsg(e))}});
+}
+async function addClient(name,phone,rate){
+  const r=Number(rate);if(!name.trim())return toast("Γράψε όνομα");if(!(r>0))return toast("Βάλε τιμή");
+  const id="m_"+nid(),b=writeBatch(db);
+  b.set(doc(db,"members",id),{approved:true,rate:r,manual:true,auto:true});b.set(doc(db,"clients",id),{name:name.trim(),phone:(phone||"").trim()});
+  try{await b.commit();toast("Ο πελάτης προστέθηκε")}catch(e){toast(errMsg(e))}
+}
+async function linkAcct(pid,uid){
+  if(!uid)return toast("Διάλεξε λογαριασμό");
+  if(!confirm("Σύνδεση του προφίλ «"+nameOf(pid)+"» με τον λογαριασμό «"+nameOf(uid)+"»;\nΟι συνεδρίες και οι πληρωμές μεταφέρονται στον λογαριασμό."))return;
+  await lock(async()=>{const ops=[];
+    Object.entries(sess).filter(([,s])=>s.uid===pid).forEach(([i])=>ops.push(b=>b.update(doc(db,"sessions",i),{uid})));
+    Object.entries(slots).filter(([,s])=>s.uid===pid).forEach(([i])=>ops.push(b=>b.update(doc(db,"slots",i),{uid})));
+    Object.entries(paidM).filter(([,s])=>s.uid===pid).forEach(([i])=>ops.push(b=>b.update(doc(db,"paid",i),{uid})));
+    Object.entries(pays).filter(([,s])=>s.uid===pid).forEach(([i])=>ops.push(b=>b.update(doc(db,"payments",i),{uid})));
+    const mp=mb[pid]||{},cp=cl[pid]||{},cu=cl[uid]||{};
+    ops.push(b=>{b.set(doc(db,"members",uid),{approved:true,rate:mp.rate||50,auto:!!mp.auto,suspended:false});
+      b.set(doc(db,"clients",uid),{...cu,name:cu.name||cp.name||"",phone:cu.phone||cp.phone||""},{merge:true});
+      b.delete(doc(db,"members",pid));b.delete(doc(db,"clients",pid))});
+    try{for(let i=0;i<ops.length;i+=400){const b=writeBatch(db);ops.slice(i,i+400).forEach(f=>f(b));await b.commit()}toast("Η σύνδεση ολοκληρώθηκε")}catch(e){toast(errMsg(e))}});
+}
+
+function integrity(){
+  const r=[],L=i=>sess[i]?nameOf(sess[i].uid)+" "+dm(sess[i].date)+" "+sess[i].time:i;
+  Object.entries(sess).forEach(([id,s])=>{if(!(s.price>0))r.push("Συνεδρία χωρίς τιμή: "+L(id));if(!slots[id])r.push("Συνεδρία χωρίς κρατημένη ώρα: "+L(id))});
+  Object.entries(slots).forEach(([id,s])=>{if(!sess[id])r.push("Κρατημένη ώρα χωρίς συνεδρία: "+dm(s.date)+" "+s.time)});
+  Object.entries(paidM).forEach(([id,x])=>{const p=pays[x.pay];
+    if(!sess[id])r.push("Δέσμευση πληρωμής για συνεδρία που δεν υπάρχει ("+id+")");
+    else if(!p)r.push("Η συνεδρία "+L(id)+" δεσμεύεται από πληρωμή που δεν υπάρχει");
+    else if(p.status!=="pending"&&p.status!=="confirmed")r.push("Η συνεδρία "+L(id)+" δεσμεύεται από ακυρωμένη πληρωμή");
+    else if(!p.sessions.includes(id))r.push("Η συνεδρία "+L(id)+" δεν περιλαμβάνεται στην πληρωμή που τη δεσμεύει")});
+  const used={};
+  Object.entries(pays).forEach(([pid,p])=>{if(p.status!=="pending"&&p.status!=="confirmed")return;
+    p.sessions.forEach(i=>{if(used[i])r.push("Η συνεδρία "+L(i)+" υπάρχει σε δύο πληρωμές");used[i]=pid;
+      if(!sess[i])r.push("Πληρωμή του "+nameOf(p.uid)+" περιλαμβάνει συνεδρία που δεν υπάρχει");
+      else{if(sess[i].uid!==p.uid)r.push("Πληρωμή του "+nameOf(p.uid)+" περιλαμβάνει συνεδρία άλλου: "+L(i));
+        if(!paidM[i]||paidM[i].pay!==pid)r.push("Η συνεδρία "+L(i)+" δεν δεσμεύεται από την πληρωμή της")}})});
+  return r;
+}
+function backup(){
+  const data={exported:new Date().toISOString(),clients:cl,members:mb,sessions:sess,slots,paid:paidM,payments:pays,settings:sc,counter:ctr};
+  const a=document.createElement("a");a.href=URL.createObjectURL(new Blob([JSON.stringify(data,null,1)],{type:"application/json"}));
+  a.download="pt-backup-"+today()+".json";document.body.appendChild(a);a.click();a.remove();toast("Το αντίγραφο κατέβηκε");
+}
+function payCards(){
+  const out=[],c=E("div","card"),bar=E("div","bar");
+  const ck=E("button","p","Έλεγχος συνέπειας"),bk=E("button",null,"Αντίγραφο ασφαλείας");
+  ck.onclick=()=>{chk=integrity();render()};bk.onclick=backup;bar.append(ck,bk);c.append(E("h2",null,"Πληρωμές"),bar,E("div","mu","Το αντίγραφο ασφαλείας κατεβάζει όλα τα δεδομένα. Προτείνω να το πατάς μία φορά τον μήνα."));out.push(c);
+  if(chk){const k=E("div","card");k.append(E("h2",null,"Αποτέλεσμα ελέγχου"));
+    if(!chk.length)k.append(E("div","ok","✓ Όλα εντάξει. Οι πληρωμές και οι συνεδρίες συμφωνούν."));
+    chk.forEach(x=>k.append(E("div","row",x)));out.push(k)}
+  const h=E("div","card");h.append(E("h2",null,"Ιστορικό πληρωμών"));
+  const py=Object.entries(pays).map(([id,p])=>({id,...p})).sort((a,b)=>b.created-a.created);
+  if(!py.length)h.append(E("div","mu","Καμία πληρωμή ακόμα."));
+  py.forEach(p=>{const dt=det("p"+p.id,(p.date?dm(p.date):new Date(p.created).toLocaleDateString("el-GR"))+" · "+nameOf(p.uid)+" · "+eur(sumP(p.sessions))+(p.no?" · "+p.no:""));
+    dt.append(E("div",null,""));const st=E("div");st.append(psb(p),E("span","mu",p.by==="owner"?" · καταχωρήθηκε από εσένα":""));dt.append(st);
+    p.sessions.forEach(i=>{const s=sess[i];if(s){const rw=E("div","row");rw.append(E("span",null,sl(s)),E("span",null,eur(price(s))));dt.append(rw)}});
+    if(p.status==="confirmed"){const b=E("button",null,"Ακύρωση πληρωμής");b.style.marginTop="8px";
+      b.onclick=()=>endPay(p,"cancelled","Ακύρωση της πληρωμής "+(p.no||"")+" ("+nameOf(p.uid)+", "+eur(sumP(p.sessions))+");\nΟι συνεδρίες θα επανέλθουν στις οφειλές.");dt.append(b)}
+    h.append(dt)});
+  out.push(h);return out;
 }
 function clientCards(uids,now,td){
-  if(!uids.length)return[E("div","card mu","Δεν υπάρχουν ακόμη πελάτες.")];
-  return uids.sort((a,b)=>debtOf(b)-debtOf(a)).map(id=>{
+  const out=[],add=E("div","card");add.append(E("h2",null,"Προσθήκη πελάτη χωρίς εφαρμογή"));
+  const ni=E("input"),pi=E("input"),ri=E("input");ni.placeholder="Ονοματεπώνυμο";pi.placeholder="Τηλέφωνο";pi.type="tel";ri.type="number";ri.value=50;ri.style.width="90px";
+  blk(ni);blk(pi);const ab=E("button","p","Προσθήκη");const rb=E("div","bar");rb.append(E("span",null,"Τιμή/ώρα:"),ri,E("span",null,"€"),ab);
+  ab.onclick=()=>addClient(ni.value,pi.value,ri.value);add.append(ni,pi,rb);out.push(add);
+  if(!uids.length)return[...out,E("div","card mu","Δεν υπάρχουν ακόμη πελάτες.")];
+  uids.sort((a,b)=>debtOf(b)-debtOf(a)).forEach(id=>{
     const c=cl[id]||{},m=mb[id],card=E("div","card"),ss=mine(id).sort((a,b)=>key(a)<key(b)?1:-1),debt=debtOf(id);
     card.append(E("h2",null,nameOf(id)),E("div","mu",[c.email,c.phone].filter(Boolean).join(" · ")));
-    if(!(m&&m.approved)){const b=E("button","p","Έγκριση πελάτη");b.onclick=()=>setDoc(doc(db,"members",id),{approved:true,rate:50}).catch(e=>toast(errMsg(e)));card.append(E("div","warn","Αναμένει έγκριση"),b)}
-    else{const rw=E("div","bar"),ri=E("input");ri.type="number";ri.value=m.rate;ri.style.width="90px";
-      const rb=E("button",null,"Αποθήκευση τιμής");rb.onclick=()=>{const v=Number(ri.value);if(!(v>0))return toast("Βάλε τιμή");
-        setDoc(doc(db,"members",id),{approved:true,rate:v}).then(()=>toast("Η τιμή ισχύει για τις νέες κρατήσεις")).catch(e=>toast(errMsg(e)))};
-      rw.append(E("span",null,"Τιμή/ώρα:"),ri,E("span",null,"€"),rb);card.append(rw)}
-    card.append(E("div","debt "+(debt>0?"bad":"ok"),eur(debt)),E("div","mu",ss.length+" συνεδρίες"));
-    const d=E("details");d.open=open.has(id);d.ontoggle=()=>{d.open?open.add(id):open.delete(id)};d.append(E("summary",null,"Ιστορικό και καταχώρηση πληρωμής"));
-    const ow=ss.filter(s=>s.date<=td&&stOf(s.id)==="owed"),pk=ow.filter(s=>!unch.has(s.id)).slice(0,10);
+    const tg=[];if(m&&m.manual)tg.push("Χωρίς εφαρμογή");if(m&&m.auto)tg.push("Αυτόματη έγκριση");if(m&&m.suspended)tg.push("ΣΕ ΑΝΑΣΤΟΛΗ");
+    if(tg.length)card.append(E("div","mu",tg.join(" · ")));
+    if(!(m&&m.approved)){const b=E("button","p","Έγκριση λογαριασμού");b.onclick=()=>setDoc(doc(db,"members",id),{approved:true,rate:50,auto:false}).catch(e=>toast(errMsg(e)));card.append(E("div","warn","Αναμένει έγκριση"),b);out.push(card);return}
+    card.append(E("div","debt "+(debt>0?"bad":"ok"),eur(debt)),E("div","mu",ss.length+" συνεδρίες · τιμή "+eur(m.rate)+"/ώρα"));
+
+    const d=det(id,"Ιστορικό και πληρωμή");
+    const ow=ss.filter(s=>okS(s)&&s.date<=td&&stOf(s.id)==="owed"),pk=ow.filter(s=>!unch.has(s.id)).slice(0,10);
     if(ow.length){d.append(E("b",null,"Ανεξόφλητες"));ow.forEach(s=>d.append(chkRow(s)));
       const pb=E("button","p","Καταχώρηση πληρωμής ("+eur(sumP(pk.map(s=>s.id)))+")");pb.disabled=!pk.length;pb.style.marginTop="8px";pb.onclick=()=>ownerPay(id,pk.map(s=>s.id));d.append(pb)}
     d.append(E("div"),E("b",null,"Όλες οι συνεδρίες"));
-    ss.forEach(s=>{const rw=E("div","row");rw.append(E("span",null,sl(s)+" · "+eur(price(s))),s.date>td?E("span","mu","επόμενο"):badge(s.id));d.append(rw)});
-    card.append(d);return card});
-}
-async function ownerPay(uid,ids){
-  const pid=Date.now().toString(36)+uid.slice(0,4),b=writeBatch(db);
-  b.set(doc(db,"payments",pid),{uid,status:"confirmed",by:"owner",sessions:ids,created:Date.now(),date:today()});
-  ids.forEach(i=>b.set(doc(db,"paid",i),{uid,pay:pid}));
-  try{await b.commit();toast("Η πληρωμή καταχωρήθηκε")}catch(e){toast(errMsg(e))}
+    ss.forEach(s=>{const rw=E("div","row"),t=E("span",null,sl(s)+" · "+eur(price(s)));
+      const rt=E("div","bar");rt.append(!okS(s)?E("span","warn","αναμένει έγκριση"):s.date>td?E("span","mu","επόμενο"):badge(s.id));
+      if(stOf(s.id)==="owed"){const x=E("button",null,"Διαγραφή");x.onclick=()=>removeS(s,"Το ραντεβού σου ("+dm(s.date)+" "+s.time+") ακυρώθηκε από τον γυμναστή.","Διαγραφή συνεδρίας "+dm(s.date)+" "+s.time+" του "+nameOf(id)+";");rt.append(x)}
+      rw.append(t,rt);d.append(rw)});
+    card.append(d);
+
+    const bk=det("b"+id,"Κράτηση ραντεβού");
+    bk.append(E("div","mu","Μπορείς να βάλεις και ημερομηνία που πέρασε (αν ξέχασε να κλείσει)."));
+    const di=E("input"),hs=E("select");di.type="date";di.value=td;HOURS.forEach(h=>hs.append(new Option(h,h)));
+    const bb=E("button","p","Κλείσε ραντεβού");bb.onclick=()=>ownerBook(id,di.value,hs.value);
+    const br=E("div","bar");br.style.margin="8px 0";br.append(di,hs,bb);bk.append(br);card.append(bk);
+
+    const ac=det("a"+id,"Λογαριασμός");
+    const n2=E("input"),p2=E("input"),r2=E("input");n2.placeholder="Όνομα";n2.value=c.name||"";p2.placeholder="Τηλέφωνο";p2.type="tel";p2.value=c.phone||"";r2.type="number";r2.value=m.rate;r2.style.width="90px";blk(n2);blk(p2);
+    const lab=(cb,t)=>{const l=E("label");l.style.display="block";l.style.margin="8px 0";l.append(cb,document.createTextNode(" "+t));return l};
+    const au=E("input"),su=E("input");au.type="checkbox";au.checked=!!m.auto;su.type="checkbox";su.checked=!!m.suspended;
+    const rr=E("div","bar");rr.append(E("span",null,"Τιμή/ώρα:"),r2,E("span",null,"€"));
+    const sv=E("button","p","Αποθήκευση");
+    sv.onclick=()=>{const v=Number(r2.value);if(!(v>0))return toast("Βάλε τιμή");if(!n2.value.trim())return toast("Γράψε όνομα");
+      const b=writeBatch(db);b.set(doc(db,"clients",id),{name:n2.value.trim(),phone:p2.value.trim()},{merge:true});
+      b.set(doc(db,"members",id),{approved:true,rate:v,auto:au.checked,suspended:su.checked},{merge:true});
+      b.commit().then(()=>toast("Αποθηκεύτηκε. Η τιμή ισχύει για τις νέες κρατήσεις")).catch(e=>toast(errMsg(e)))};
+    ac.append(n2,p2,rr,lab(au,"Αυτόματη έγκριση ραντεβού"),lab(su,"Αναστολή λογαριασμού (δεν κλείνει νέες ώρες)"),sv);
+    if(m.manual){const sl2=E("select");sl2.append(new Option("Διάλεξε λογαριασμό με εφαρμογή…",""));
+      Object.keys(cl).filter(u=>!(mb[u]&&mb[u].manual)).forEach(u=>sl2.append(new Option(nameOf(u)+(cl[u].email?" · "+cl[u].email:""),u)));
+      const lb=E("button",null,"Σύνδεση με λογαριασμό");lb.onclick=()=>linkAcct(id,sl2.value);const lr=E("div");lr.style.marginTop="14px";lr.append(E("div","mu","Αν ο πελάτης έφτιαξε λογαριασμό, ένωσε το προφίλ του:"),sl2,E("div"),lb);ac.append(lr)}
+    card.append(ac);out.push(card)});
+  return out;
 }
 </script></body></html>
