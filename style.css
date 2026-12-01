@@ -63,3 +63,8 @@ details[open]>summary::before{transform:rotate(90deg)}
 @keyframes dr{from{stroke-dashoffset:1;opacity:1}to{stroke-dashoffset:0;opacity:1}}
 @keyframes gl{0%,65%{filter:none}85%{filter:drop-shadow(0 0 16px rgba(225,29,63,.95))}100%{filter:drop-shadow(0 0 7px rgba(225,29,63,.6))}}
 @media(prefers-reduced-motion:reduce){#intro{display:none}}
+
+/* Εκκρεμή / badge */
+.hl{border-color:var(--ac);box-shadow:0 0 0 1px var(--ac),var(--sh)}
+.chip{display:inline-block;min-width:22px;padding:1px 8px;margin-left:6px;border-radius:999px;background:linear-gradient(135deg,var(--ac),var(--ac2));color:#fff;font-size:13px;text-align:center;vertical-align:middle}
+select{font:inherit;padding:11px 13px;border:1px solid var(--bd);border-radius:12px;background:var(--bg);color:var(--tx);max-width:100%}
